@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-pages/
+.wrangler/
+.dev.vars
+.env
+.env.*
+*.log
+.DS_Store
+__pycache__/
