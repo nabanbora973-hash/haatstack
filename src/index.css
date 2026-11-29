@@ -1,0 +1,371 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #FAF8F5;
+    color: #141413;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}
+
+/* ==========================================================================
+   HaatStack PREMIUM 3D DESIGN SYSTEM
+   GPU-only transforms · zero external libs · respects reduced-motion
+   ========================================================================== */
+
+:root {
+  --hs-bg-deep: #080a09;
+  --hs-bg-raise: #0d100e;
+  --hs-ink-soft: rgba(246, 247, 245, 0.72);
+  --hs-ink-dim: rgba(246, 247, 245, 0.45);
+  --hs-mint: #3ddc97;
+  --hs-mint-soft: rgba(61, 220, 151, 0.14);
+  --hs-glow: rgba(61, 220, 151, 0.55);
+}
+
+/* ---- Dark stage (hero + dark sections) ---- */
+.hs-stage {
+  position: relative;
+  background:
+    radial-gradient(1100px 700px at 78% -12%, rgba(61, 220, 151, 0.16), transparent 62%),
+    radial-gradient(900px 600px at 8% 14%, rgba(29, 91, 67, 0.35), transparent 60%),
+    linear-gradient(180deg, var(--hs-bg-raise) 0%, var(--hs-bg-deep) 100%);
+  overflow: hidden;
+}
+
+/* Fine grid texture — premium depth */
+.hs-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 26px 26px;
+  mask-image: radial-gradient(ellipse 90% 70% at 50% 30%, black 30%, transparent 75%);
+  pointer-events: none;
+}
+
+/* ---- Aurora orbs (slow drifting light) ---- */
+.hs-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(90px);
+  opacity: 0.5;
+  pointer-events: none;
+  will-change: transform;
+  animation: hs-drift 16s ease-in-out infinite alternate;
+}
+.hs-orb-mint { background: radial-gradient(circle, rgba(61,220,151,.5), transparent 70%); }
+.hs-orb-forest { background: radial-gradient(circle, rgba(29,91,67,.65), transparent 70%); }
+.hs-orb-clay { background: radial-gradient(circle, rgba(194,89,41,.22), transparent 70%); animation-duration: 22s; }
+
+@keyframes hs-drift {
+  from { transform: translate3d(-4%, -2%, 0) scale(1); }
+  to   { transform: translate3d(5%, 4%, 0) scale(1.12); }
+}
+
+/* ---- Mouse-parallax layers ---- */
+.hs-scene { perspective: 1400px; }
+.hs-layer {
+  transform: translate3d(calc(var(--mx, 0) * var(--depth, 24) * 1px), calc(var(--my, 0) * var(--depth, 24) * 1px), 0);
+  transition: transform 0.18s cubic-bezier(0.22, 0.68, 0.35, 1);
+  will-change: transform;
+}
+
+/* ---- Floating animation for hero cards ---- */
+.hs-float { animation: hs-float 7s ease-in-out infinite alternate; }
+.hs-float-slow { animation: hs-float 11s ease-in-out infinite alternate; }
+@keyframes hs-float {
+  from { transform: translateY(-6px) rotateZ(-0.6deg); }
+  to   { transform: translateY(8px) rotateZ(0.8deg); }
+}
+
+/* ---- Gradient headline text ---- */
+.hs-gradient-text {
+  background: linear-gradient(96deg, #f6f7f5 12%, var(--hs-mint) 55%, #b8f5d8 85%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+@supports not ((-webkit-background-clip: text) or (background-clip: text)) {
+  .hs-gradient-text {
+    background: none;
+    -webkit-text-fill-color: var(--hs-mint);
+    color: var(--hs-mint);
+  }
+}
+
+/* ---- Glass surfaces ---- */
+.hs-glass {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.hs-glass-bright {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+/* ---- 3D tilt (mouse-driven) ---- */
+.hs-tilt {
+  transform-style: preserve-3d;
+  transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateZ(0);
+  transition: transform 0.16s ease-out, box-shadow 0.3s ease;
+  will-change: transform;
+}
+.hs-tilt-shine {
+  position: relative;
+  overflow: hidden;
+}
+.hs-tilt-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(420px circle at var(--shx, 50%) var(--shy, 50%), rgba(255, 255, 255, 0.09), transparent 45%);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+}
+.hs-tilt-shine:hover::after { opacity: 1; }
+
+/* ---- Scroll reveal ---- */
+.hs-reveal {
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 0.8s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1);
+  transition-delay: var(--d, 0ms);
+}
+.hs-reveal.hs-in {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---- Marquee ticker ---- */
+.hs-marquee {
+  display: flex;
+  gap: 3.5rem;
+  width: max-content;
+  animation: hs-marquee 32s linear infinite;
+}
+@keyframes hs-marquee {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
+/* ---- Pulsing live dot ---- */
+.hs-pulse-dot { position: relative; }
+.hs-pulse-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  background: var(--hs-mint);
+  opacity: 0.35;
+  animation: hs-ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+@keyframes hs-ping {
+  75%, 100% { transform: scale(2.1); opacity: 0; }
+}
+
+/* ---- Glowing primary button ---- */
+.hs-btn-glow {
+  position: relative;
+  background: linear-gradient(180deg, #2eb57d, #1d5b43);
+  box-shadow: 0 0 0 1px rgba(61, 220, 151, 0.35), 0 8px 28px -8px var(--hs-glow), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 0.18s ease, box-shadow 0.25s ease;
+}
+.hs-btn-glow:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 0 1px rgba(61, 220, 151, 0.55), 0 14px 40px -8px var(--hs-glow), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.hs-btn-glow:active { transform: translateY(0); }
+
+/* ---- Gradient border card ---- */
+.hs-glow-border {
+  position: relative;
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--hs-bg-raise), var(--hs-bg-raise)) padding-box,
+    linear-gradient(135deg, rgba(61, 220, 151, 0.65), rgba(255, 255, 255, 0.08) 40%, rgba(29, 91, 67, 0.5)) border-box;
+}
+
+/* ---- Range slider (workbench) ---- */
+.hs-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--hs-mint) var(--fill, 50%), rgba(255, 255, 255, 0.12) var(--fill, 50%));
+  outline: none;
+}
+.hs-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #f6f7f5;
+  border: 3px solid var(--hs-mint);
+  box-shadow: 0 0 16px var(--hs-glow);
+  cursor: pointer;
+}
+.hs-range::-moz-range-thumb {
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #f6f7f5;
+  border: 3px solid var(--hs-mint);
+  box-shadow: 0 0 16px var(--hs-glow);
+  cursor: pointer;
+}
+
+/* ---- 3D product mockup card (hero) ---- */
+.hs-mock {
+  background: linear-gradient(160deg, #f8faf9, #eef1ef);
+  border-radius: 18px;
+  box-shadow: 0 30px 60px -18px rgba(0, 0, 0, 0.55), 0 2px 0 rgba(255, 255, 255, 0.35) inset;
+}
+
+/* ---- Reduced motion ---- */
+@media (prefers-reduced-motion: reduce) {
+  .hs-orb, .hs-float, .hs-float-slow, .hs-marquee, .hs-pulse-dot::after { animation: none !important; }
+  .hs-layer, .hs-tilt, .hs-reveal { transition: none !important; transform: none !important; }
+  .hs-reveal { opacity: 1; }
+}
+
+/* ==========================================================================
+   .hs-dark — UNIVERSAL DARK PREMIUM THEME LAYER
+   Maps light utility classes to the premium dark language site-wide.
+   Logic untouched — pure visual translation.
+   ========================================================================== */
+
+.hs-dark {
+  background:
+    radial-gradient(1000px 600px at 85% -10%, rgba(61, 220, 151, 0.10), transparent 60%),
+    radial-gradient(800px 500px at -5% 8%, rgba(29, 91, 67, 0.30), transparent 55%),
+    #080a09;
+  color: #f0f4f1;
+}
+
+.hs-dark ::selection { background: rgba(61, 220, 151, 0.35); }
+
+/* --- surfaces --- */
+.hs-dark .bg-white { background-color: rgba(255, 255, 255, 0.045) !important; }
+.hs-dark .bg-paper { background-color: #0b0e0c !important; }
+.hs-dark .bg-stone-50 { background-color: rgba(255, 255, 255, 0.03) !important; }
+.hs-dark .bg-stone-100 { background-color: rgba(255, 255, 255, 0.07) !important; }
+.hs-dark .bg-stone-200 { background-color: rgba(255, 255, 255, 0.12) !important; }
+.hs-dark .hover\:bg-stone-200\/70:hover { background-color: rgba(255, 255, 255, 0.14) !important; }
+.hs-dark .hover\:bg-stone-50:hover,
+.hs-dark .hover\:bg-stone-100:hover { background-color: rgba(255, 255, 255, 0.08) !important; }
+.hs-dark .hover\:bg-paper:hover { background-color: rgba(255, 255, 255, 0.05) !important; }
+
+/* --- text --- */
+.hs-dark .text-ink { color: #f0f4f1 !important; }
+.hs-dark .text-stone-800, .hs-dark .text-stone-700 { color: rgba(240, 244, 241, 0.82) !important; }
+.hs-dark .text-stone-600 { color: rgba(240, 244, 241, 0.62) !important; }
+.hs-dark .text-stone-500 { color: rgba(240, 244, 241, 0.48) !important; }
+.hs-dark .text-stone-400 { color: rgba(240, 244, 241, 0.38) !important; }
+.hs-dark .text-stone-300 { color: rgba(240, 244, 241, 0.30) !important; }
+.hs-dark .text-paper { color: #05231a !important; }
+.hs-dark .hover\:text-ink:hover { color: #ffffff !important; }
+.hs-dark .hover\:text-forest-700:hover { color: var(--hs-mint) !important; }
+.hs-dark .text-forest-600, .hs-dark .text-forest-700, .hs-dark .text-forest-800 { color: var(--hs-mint) !important; }
+.hs-dark .text-clay-600, .hs-dark .text-clay-700, .hs-dark .text-clay-800 { color: #ff9d7e !important; }
+
+/* --- borders --- */
+.hs-dark .border-stone-100 { border-color: rgba(255, 255, 255, 0.06) !important; }
+.hs-dark .border-stone-200 { border-color: rgba(255, 255, 255, 0.09) !important; }
+.hs-dark .border-stone-300 { border-color: rgba(255, 255, 255, 0.14) !important; }
+.hs-dark .divide-y > :not([hidden]) ~ :not([hidden]) { border-color: rgba(255, 255, 255, 0.08) !important; }
+.hs-dark .hover\:border-ink:hover, .hs-dark .hover\:border-stone-300:hover { border-color: rgba(61, 220, 151, 0.45) !important; }
+.hs-dark .border-forest-200, .hs-dark .border-forest-600 { border-color: rgba(61, 220, 151, 0.35) !important; }
+.hs-dark .border-clay-200, .hs-dark .border-clay-600 { border-color: rgba(255, 157, 126, 0.4) !important; }
+
+/* --- badges / soft fills --- */
+.hs-dark .bg-forest-50 { background-color: rgba(61, 220, 151, 0.12) !important; }
+.hs-dark .bg-clay-50 { background-color: rgba(255, 157, 126, 0.10) !important; }
+
+/* --- solid dark buttons become glowing mint --- */
+.hs-dark .bg-ink {
+  background: linear-gradient(180deg, #2eb57d, #1d5b43) !important;
+  box-shadow: 0 0 0 1px rgba(61, 220, 151, 0.3), 0 6px 20px -8px var(--hs-glow);
+}
+.hs-dark .hover\:bg-forest-700:hover { background-color: #25a06b !important; }
+.hs-dark .hover\:bg-forest-600:hover { background-color: #25a06b !important; }
+.hs-dark .hover\:bg-ink:hover { background: linear-gradient(180deg, #35c488, #226b4e) !important; }
+
+/* --- form controls --- */
+.hs-dark input, .hs-dark select, .hs-dark textarea {
+  color: #f0f4f1;
+  background-color: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.hs-dark input::placeholder, .hs-dark textarea::placeholder { color: rgba(240, 244, 241, 0.35); }
+.hs-dark select option { background: #0d100e; color: #f0f4f1; }
+.hs-dark input:focus, .hs-dark select:focus, .hs-dark textarea:focus {
+  border-color: rgba(61, 220, 151, 0.6) !important;
+  box-shadow: 0 0 0 3px rgba(61, 220, 151, 0.12);
+  outline: none;
+}
+.hs-dark .focus\:border-ink:focus { border-color: rgba(61, 220, 151, 0.6) !important; }
+
+/* --- shadows deepen --- */
+.hs-dark .shadow-xs, .hs-dark .shadow-sm { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -16px rgba(0, 0, 0, 0.6) !important; }
+.hs-dark .shadow-md, .hs-dark .shadow-lg { box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.65) !important; }
+.hs-dark .shadow-xl, .hs-dark .shadow-2xl { box-shadow: 0 24px 70px -18px rgba(0, 0, 0, 0.8) !important; }
+
+/* --- elevation for white cards --- */
+.hs-dark .bg-white { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+.hs-dark code { background: rgba(255, 255, 255, 0.08); color: #b8f5d8; padding: 0.05em 0.3em; border-radius: 4px; }
+.hs-dark pre { background: rgba(255, 255, 255, 0.05) !important; }
+.hs-dark hr { border-color: rgba(255, 255, 255, 0.08); }
+
+/* --- glass card utility for dark pages --- */
+.hs-dark .hs-card {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Page entrance (CSS-driven, works on every page root) */
+.hs-page-in { animation: hsPageIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes hsPageIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hs-page-in { animation: none; }
+}
+
+/* Print: invoices must stay readable (white paper, dark ink) even on dark pages */
+@media print {
+  .hs-dark.hs-dark, .hs-stage.hs-stage {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+  .hs-dark.hs-dark * {
+    color: #141413 !important;
+    background-color: transparent !important;
+    background-image: none !important;
+    border-color: #d6d3d1 !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+}

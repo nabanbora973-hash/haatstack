@@ -1,0 +1,44 @@
+# HaatStack — Cloudflare Workers + D1 + Static Assets Config
+# Single deploy = API + D1 database + Vite SPA (₹0 fixed monthly cost!)
+
+name = "haatstack"
+main = "server/worker.ts"
+compatibility_date = "2025-01-01"
+
+# Migration .sql ko text import ke roop me bundle karo (auto-schema ke liye)
+rules = [
+  { type = "Text", globs = ["**/*.sql"] }
+]
+
+# Static frontend (vite build output) served from the edge with SPA fallback.
+# /api/* requests run through the Worker first; everything else hits assets.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[vars]
+# Production me real secret set karo: npx wrangler secret put JWT_SECRET
+# (wrangler secret put ke baad [vars] wali zaroorat nahi — secret env me aata hai)
+# R2 image CDN ke liye: R2_PUBLIC_BASE = "https://pub-<bucket-hash>.r2.dev"
+R2_PUBLIC_BASE = "http://127.0.0.1:8795/pub"
+# LOCAL TEST ONLY — prod me ye value dashboard ke env se aati hai (ADMIN_TOKEN secret)
+ADMIN_TOKEN = "haat-admin-local-test-9931"
+
+# ------------------------------------------------------------
+# STEP 1: npx wrangler d1 create haatstack-db
+# STEP 2: niche database_id ko command se mile output se replace karo
+# STEP 3: npx wrangler d1 execute haatstack-db --remote --file=./migrations/0001_init.sql
+# STEP 4: npx wrangler deploy
+# ------------------------------------------------------------
+[[d1_databases]]
+binding = "DB"
+database_name = "haatstack-db"
+database_id = "REPLACE_ME_AFTER_d1_create"
+
+# R2 image storage (local dev me wrangler khud simulate karta hai)
+# Production: dashboard → Workers → haatstack → Settings → Bindings → R2 bucket "haatstack-images"
+[[r2_buckets]]
+binding = "R2"
+bucket_name = "haatstack-images"
