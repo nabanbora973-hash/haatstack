@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, AlertCircle, ArrowRight, Sparkles, Store } from 'lucide-react';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 import { apiFetch, setSellerToken } from '../lib/api';
 
 const STATE_PREFIXES: { state: string; prefix: string }[] = [
@@ -44,6 +45,14 @@ export const AuthPage: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [tsKey, setTsKey] = useState('');
+  const [tsToken, setTsToken] = useState('');
+  const [tsAttempt, setTsAttempt] = useState(0);
+  useEffect(() => {
+    apiFetch<{ turnstileSiteKey: string | null }>('/api/config')
+      .then(config => setTsKey(config.turnstileSiteKey || '')).catch(() => {});
+  }, []);
+
 
   useEffect(() => {
     setMode(searchParams.get('mode') === 'login' ? 'login' : 'register');
@@ -81,13 +90,15 @@ export const AuthPage: React.FC = () => {
     try {
       const res = await apiFetch<{ token: string }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+        body: JSON.stringify({ email: loginEmail, password: loginPassword, turnstileToken: tsToken }),
       });
       setSellerToken(res.token);
       navigate('/dashboard');
     } catch (err: any) {
       setError(err.message || 'Sign in failed');
     } finally {
+      setTsToken('');
+      setTsAttempt(n => n + 1);
       setSubmitting(false);
     }
   };
@@ -113,6 +124,7 @@ export const AuthPage: React.FC = () => {
           pincodePrefix,
           upiId,
           inviteCode,
+          turnstileToken: tsToken,
         }),
       });
       setSellerToken(res.token);
@@ -120,6 +132,8 @@ export const AuthPage: React.FC = () => {
     } catch (err: any) {
       setError(err.message || 'Could not create store');
     } finally {
+      setTsToken('');
+      setTsAttempt(n => n + 1);
       setSubmitting(false);
     }
   };
@@ -137,6 +151,8 @@ export const AuthPage: React.FC = () => {
     } catch (err: any) {
       setError(err.message || 'Failed to open reference console');
     } finally {
+      setTsToken('');
+      setTsAttempt(n => n + 1);
       setSubmitting(false);
     }
   };
@@ -183,6 +199,7 @@ export const AuthPage: React.FC = () => {
 
             {mode === 'register' ? (
               <form onSubmit={handleRegister} className="mt-6 space-y-4">
+                {tsKey && <TurnstileWidget key={`${mode}-${tsAttempt}`} siteKey={tsKey} onToken={setTsToken} />}
                 <div>
                   <h1 className="text-xl font-bold text-ink">Launch your live storefront</h1>
                   <p className="mt-0.5 text-xs text-stone-500">
@@ -373,6 +390,7 @@ export const AuthPage: React.FC = () => {
               </form>
             ) : (
               <form onSubmit={handleLogin} className="mt-6 space-y-4">
+                {tsKey && <TurnstileWidget key={`${mode}-${tsAttempt}`} siteKey={tsKey} onToken={setTsToken} />}
                 <div>
                   <h1 className="text-xl font-bold text-ink">Sign in to Seller Console</h1>
                   <p className="mt-0.5 text-xs text-stone-500">

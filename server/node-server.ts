@@ -16,6 +16,11 @@ async function bootstrap() {
   await ensureReferenceSeed(dbAdapter);
 
   const server = new Hono();
+  server.use('*', async (c, next) => {
+    c.env = { JWT_SECRET: process.env.JWT_SECRET, ADMIN_TOKEN: process.env.ADMIN_TOKEN,
+      TURNSTILE_SITE_KEY: process.env.TURNSTILE_SITE_KEY, TURNSTILE_SECRET: process.env.TURNSTILE_SECRET };
+    await next();
+  });
   server.route('/', createApiApp(dbAdapter));
 
   // In production mode, serve the built Vite SPA as well

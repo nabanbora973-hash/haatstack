@@ -70,7 +70,7 @@ async function initD1(db: MinimalD1Database): Promise<void> {
 async function ensureInit(db: MinimalD1Database): Promise<void> {
   if (!initPromise) {
     initPromise = initD1(db).catch((err) => {
-      console.error('[HaatStack] D1 init failed:', err);
+      console.error('[HaatStack] D1 initialization failed.');
       initPromise = null;
       throw err;
     });
@@ -102,7 +102,14 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api/')) {
-      await ensureInit(env.DB);
+      if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
+        url.protocol = 'https:'; return Response.redirect(url.toString(), 308);
+      }
+      try { await ensureInit(env.DB); } catch {
+        return new Response(JSON.stringify({ error: 'Service temporarily unavailable.' }), { status: 503,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+            'Strict-Transport-Security': 'max-age=31536000; includeSubDomains', 'X-Frame-Options': 'DENY' } });
+      }
       const api = createApiApp(createD1Adapter(env.DB));
       return api.fetch(request, {
         JWT_SECRET: env.JWT_SECRET,
@@ -206,7 +213,7 @@ export default {
         });
       }
     } catch (err) {
-      console.error('[HaatStack] OG injection failed:', err);
+      console.error('[HaatStack] OG injection failed.');
     }
 
     return assetRes;

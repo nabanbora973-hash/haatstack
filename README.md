@@ -1,107 +1,51 @@
-# HaatStack 🧵
+# HaatStack
 
-**Direct-to-buyer commerce engine for independent sellers.** Multi-tenant storefronts, zero platform commission, payments that go straight to the seller's own UPI account.
+A multi-tenant storefront website for independent sellers, built with React, TypeScript, Hono, Cloudflare Workers and D1.
 
-Live: [haatstack.pages.dev](https://haatstack.pages.dev) · API: [haatstack.nabanbora973.workers.dev](https://haatstack.nabanbora973.workers.dev)
+Live website: https://haatstack.pages.dev/
 
-> Built in Assam, India — for weavers, tea growers, bakeries and Instagram shops. Shopify-level features at ₹0/month infrastructure cost.
+## Current source update
 
----
+This source snapshot includes the deployed homepage product-card sphere, seven staggered sample cards, original dark/mint/cream theme, and the earlier security-release baseline. The sphere supports pause/play, reduced motion, and offscreen/tab-hidden suspension. Sample images and order cards are labelled; they are not real seller records.
 
-## ✨ Features
+## Payments
 
-| | |
-|---|---|
-| 🏪 **Multi-tenant storefronts** | Every seller gets `/s/<slug>` — catalog, variants, pricing, stock |
-| 💸 **Direct UPI payments** | Dynamic NPCI QR with exact order value → money lands in the *seller's* account. Platform holds ₹0 |
-| 🔐 **Seller-confirmed UTR verification** | Buyer submits the 12-digit UTR reference; seller matches it in their UPI app and confirms. No wallet, no escrow |
-| 🧮 **Atomic inventory locks** | SQLite `IMMEDIATE` transactions place a 10-minute reservation during checkout — prevents double-selling the last unit |
-| 🚚 **Logistics layer** | Seller-configurable pincode zones (local vs national rates), free-shipping thresholds, courier tracking links, dispatch-date estimates |
-| 📦 **Shiprocket-ready** | Order → courier assignment → tracking URL, all on the order record |
-| 🧾 **Invoicing** | Auto-generated print-ready invoices — Tax Invoice (GST-registered sellers) / Retail Bill of Supply (non-GST) |
-| 🔔 **Notifications** | In-app bell + optional webhook automation (Make.com / n8n / WhatsApp Cloud API proxy) |
-| 🛡️ **Invite-only marketplace** | Registration needs an admin-minted invite code; admin grants Verified badges and can hide/show any store |
-| ⚙️ **Admin console** | Invite mint/revoke, store verification, visibility control — one token, clean UI |
-| 🔎 **SEO built-in** | robots.txt, dynamic sitemap.xml (new stores auto-appear), JSON-LD injection, OG tags |
-| 📱 **PWA** | Installable on Android/iOS from the browser — "Add to Home Screen" |
+The production direct-UPI flow lets buyers pay the seller, submit a UTR, and wait for the seller to verify receipt in their bank or UPI transaction history. A UTR alone is not proof of payment. HaatStack does not hold funds in that flow.
 
-## 🏗️ Stack
+Optional Razorpay integration code exists. Its presence is not a claim that provider sandbox, outage recovery, reconciliation or settlement testing is complete. Gateway automation requires separate validation before reliance.
 
-- **Frontend:** React 18 + Vite + Tailwind CSS, framer-motion, react-router
-- **Backend:** Hono on Cloudflare Workers (single worker = API + assets)
-- **Database:** Cloudflare D1 (SQLite) — schema auto-ensured at runtime
-- **Storage:** Cloudflare R2 (product images)
-- **Deploy:** Cloudflare Pages (frontend zip) + Workers (API) — ₹0/month on free tiers (usage limits apply)
+## Architecture
 
-## 🚀 Quickstart
+- Frontend: React, Vite, TypeScript, Tailwind CSS, Motion.
+- API: Hono and TypeScript on Cloudflare Workers.
+- Production database: Cloudflare D1.
+- `server/pages-worker.ts`: Pages routing, security headers and metadata behavior.
+- `server/worker.ts`: API Worker entry.
+- `migrations/`: schema source, not a live database export.
+- `tests/`: isolated regression fixtures; never deploy test servers.
 
-```bash
-npm install
-npm run dev            # vite dev server
-# or full-stack locally:
-npx wrangler dev       # worker + D1 + assets (see wrangler.toml steps)
-```
+The deployed service uses separate Cloudflare Pages and API Worker deployments. Repository updates do not themselves constitute a production deployment; the current workflow is manual dashboard upload.
 
-Build for production:
+## Secrets and deployment safety
 
-```bash
-VITE_API_BASE=https://<your-worker>.workers.dev npx vite build --outDir dist-pages
-npx esbuild server/pages-worker.ts --bundle --format=esm --platform=neutral --outfile=dist-pages/_worker.js
-cp public/_redirects dist-pages/
-# zip dist-pages → Cloudflare Pages "Create deployment"
-```
+No production credentials or runtime database files are included. Set credentials privately in the Cloudflare dashboard. `wrangler.toml` is a sanitized template with a placeholder database ID; it is not an export of the live account configuration. No R2 binding is enabled in the template. Do not enable billing or change live bindings merely to match this source.
 
-API worker:
+Build tooling is declared in `package.json`. The production Pages build uses `VITE_API_BASE=https://haatstack.nabanbora973.workers.dev`. A Pages upload also needs the compiled `server/pages-worker.ts` entry as `_worker.js`, plus public assets. This repository source ZIP is not a Pages deployment ZIP.
 
-```bash
-npx esbuild server/worker.ts --bundle --platform=browser --format=esm --loader:.sql=text --outfile=worker.js
-# paste into Cloudflare dashboard → Workers → haatstack → Edit code
-```
+The Wrangler version in the dependency lock requires a supported modern Node.js version (22.12 or newer); use a maintained LTS compatible with the lockfile.
 
-### First-time Cloudflare setup (wrangler.toml steps)
-1. `npx wrangler d1 create haatstack-db` → paste `database_id` into `wrangler.toml`
-2. Apply schema: `npx wrangler d1 execute haatstack-db --remote --file=./migrations/0001_init.sql`
-   *(runtime also auto-creates all tables on first request — seed data optional via `data/haatstack.sqlite`)*
-3. Set secrets in the dashboard (never in the repo): `JWT_SECRET`, `ADMIN_TOKEN`
-4. Optional R2 bucket `haatstack-images` for image uploads
+## Verification for this release
 
-## 🔑 Environment
+- TypeScript check and production build passed.
+- 91 security regression tests passed.
+- Actual production frontend bundle browser-tested against an isolated local API fixture: homepage sphere/gallery, sign-in with mocked CAPTCHA, dashboard, direct-UPI checkout totals, UTR submission, read-only demo, and mobile layouts.
+- Targeted public live checks confirmed the deployed homepage assets, sphere, seven cards, sample dialog and mobile layout, with no JavaScript page errors.
+- These checks are not a guarantee of no defects or a real payment-provider certification.
 
-| Var | Where | Purpose |
-|---|---|---|
-| `JWT_SECRET` | Cloudflare secret | Seller session tokens |
-| `ADMIN_TOKEN` | Cloudflare secret | Admin console + admin API (Bearer) |
-| `R2_PUBLIC_BASE` | wrangler vars | R2 image CDN base |
-| `VITE_API_BASE` | build-time | API origin for the frontend |
+## Known follow-ups
 
-## 🧭 Key endpoints
+Independent database export backup, durable rate limiting, narrower legacy order-link access, further webhook hardening and real payment-provider reconciliation testing remain separate work. Existing D1 Time Travel is not the same as an independent backup.
 
-```
-POST /api/auth/register        # requires inviteCode
-POST /api/auth/login
-GET  /api/stores               # active stores
-GET  /api/stores/:slug         # storefront (verified badge, stock locks)
-POST /api/checkout/place-order # atomic stock reservation → order
-GET  /api/orders/:orderNumber  # public tracking (buyer PII masked)
-POST /api/orders/:orderNumber/submit-utr
+## License
 
-POST /api/admin/invites        # mint HAAT-XXXX-XXXX (Bearer ADMIN_TOKEN)
-GET  /api/admin/stores         # all stores
-POST /api/admin/stores/:id/verify
-POST /api/admin/stores/:id/active
-GET  /api/admin/panel          # HTML console
-```
-
-## 📁 Structure
-
-```
-server/         Hono API (app.ts) + workers entry + pages worker (cache/SEO/robots/sitemap)
-src/            React app (pages, components, lib/api)
-public/         static assets, _redirects, OG images
-migrations/     D1 schema
-data/           optional seed SQLite
-```
-
-## 📄 License
-
-MIT — see [LICENSE](LICENSE)
+The existing repository LICENSE continues to apply.

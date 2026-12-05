@@ -14,6 +14,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { buildWhatsAppUrl, formatInr } from '../lib/format';
 import { Order, OrderItem, StorePublic } from '../lib/types';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 import { UpiQrCard } from '../components/UpiQrCard';
 
 const STEPS = ['placed', 'confirmed', 'packed', 'shipped', 'delivered'] as const;
@@ -27,6 +28,14 @@ export const OrderTrackPage: React.FC = () => {
   const [error, setError] = useState('');
 
   const [utrInput, setUtrInput] = useState('');
+  const [platformTsKey, setPlatformTsKey] = useState('');
+  const [tsToken, setTsToken] = useState('');
+  const [tsAttempt, setTsAttempt] = useState(0);
+  useEffect(() => {
+    apiFetch<{ turnstileSiteKey: string | null }>('/api/config')
+      .then(config => setPlatformTsKey(config.turnstileSiteKey || '')).catch(() => {});
+  }, []);
+
   const [submittingUtr, setSubmittingUtr] = useState(false);
   const [logistics, setLogistics] = useState<{ trackingUrl: string | null; dispatchBy: string; courierDetected: boolean } | null>(null);
   const [utrSuccess, setUtrSuccess] = useState(false);
@@ -61,13 +70,15 @@ export const OrderTrackPage: React.FC = () => {
     try {
       await apiFetch(`/api/orders/${encodeURIComponent(orderNumber)}/submit-utr`, {
         method: 'POST',
-        body: JSON.stringify({ upiUtr: utrInput }),
+        body: JSON.stringify({ upiUtr: utrInput, turnstileToken: tsToken }),
       });
       setUtrSuccess(true);
       await loadOrder();
     } catch (err: any) {
       alert(err.message || 'Invalid UTR');
     } finally {
+      setTsToken('');
+      setTsAttempt(n => n + 1);
       setSubmittingUtr(false);
     }
   };
@@ -228,6 +239,7 @@ export const OrderTrackPage: React.FC = () => {
         {/* If Direct UPI order still needs UTR submission */}
         {order.payment_method === 'upi_direct' && order.payment_status === 'pending' && store.upi_id && (
           <form onSubmit={submitPostOrderUtr} className="mt-5 space-y-3 border-t border-stone-200 pt-5">
+            {(store.turnstile_site_key || platformTsKey) && <TurnstileWidget key={tsAttempt} siteKey={store.turnstile_site_key || platformTsKey} onToken={setTsToken} />}
             <div className="flex items-center gap-2 text-xs font-bold text-clay-700">
               <Clock className="h-4 w-4" /> Complete UPI Payment & Submit 12-Digit UTR
             </div>

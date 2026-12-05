@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 
 /**
  * Cloudflare Turnstile widget (optional bot protection).
@@ -25,7 +25,7 @@ function loadTurnstile(): Promise<void> {
     s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
     s.async = true;
     s.onload = () => resolve();
-    s.onerror = () => reject(new Error('turnstile-load-failed'));
+    s.onerror = () => { scriptPromise = null; s.remove(); reject(new Error('turnstile-load-failed')); };
     document.head.appendChild(s);
   });
   return scriptPromise;
@@ -48,6 +48,7 @@ export const TurnstileWidget: React.FC<{
           theme: 'dark',
           callback: (t: string) => onToken(t),
           'expired-callback': () => onToken(''),
+          'error-callback': () => onToken(''),
         });
       })
       .catch(() => {});
@@ -59,7 +60,7 @@ export const TurnstileWidget: React.FC<{
     };
   }, [siteKey, onToken]);
 
-  useImperativeHandle(ref, () => ref.current as HTMLDivElement, []);
+
 
   return <div ref={ref} className="min-h-[65px]" />;
 };

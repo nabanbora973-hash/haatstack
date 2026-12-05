@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, apiUpload, getSellerToken, setSellerToken } from '../lib/api';
-import { buildWhatsAppUrl, compressImageFileToDataUrl, formatInr } from '../lib/format';
+import { csvCell, buildWhatsAppUrl, compressImageFileToDataUrl, formatInr } from '../lib/format';
 import { Coupon, Order, Product, SellerProfile, StorePublic } from '../lib/types';
 import { UpiQrCard } from '../components/UpiQrCard';
 import { NotificationsBell } from '../components/NotificationsBell';
@@ -337,7 +337,7 @@ export const DashboardPage: React.FC = () => {
       alert('Is filter me koi order nahi hai.');
       return;
     }
-    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const esc = csvCell;
     const lines = [
       'Order Number,Date,Customer,Phone,Address,City,State,Pincode,Items,Payment Method,Payment Status,UTR,Total INR,Net Seller,Shipment Status,Courier,Tracking',
       ...rows.map((o) =>
@@ -452,6 +452,11 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="hs-page-in hs-dark hs-stage mx-auto max-w-6xl px-4 py-7 pb-20 sm:px-6">
+      {storeDetail?.is_reference && (
+        <div role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <strong>Demo dashboard · Sample data · No real payments.</strong> Read-only preview: changes are blocked by the server.
+        </div>
+      )}
       {/* SELLER CONSOLE HEADER */}
       <div className="flex flex-col justify-between gap-4 rounded-2xl border border-stone-300 bg-white p-5 sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-3">

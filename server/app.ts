@@ -1,5 +1,8 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
+import { PRODUCTION_ORIGINS, isLocalUrl, validateInput, publicError, redactReferenceData, isPublicWebhookUrl } from './security.ts';
 import {
   assertChanged,
   assertCleanup,
@@ -10,6 +13,8 @@ import {
   generateOrderNumber,
   hashPassword,
   hmacSha256Hex,
+  verifyHmacSha256Hex,
+  secureEqual,
   JwtPayload,
   randomId,
   signJwt,
@@ -17,12 +22,17 @@ import {
   verifyPassword,
 } from './crypto.ts';
 
-const DEFAULT_JWT_SECRET = 'haatstack-prod-jwt-secret-change-in-wrangler';
+function jwtSecret(c: any): string {
+  const secret = c.env?.JWT_SECRET;
+  if (!secret || secret.length < 32) throw new HTTPException(503, { message: 'Authentication is temporarily unavailable.' });
+  return secret;
+}
 const LOCK_DURATION_MS = 10 * 60 * 1000; // 10 minutes atomic checkout reservation
 
 type ApiEnv = {
   Bindings: {
     JWT_SECRET?: string;
+    ADMIN_TOKEN?: string;
     R2?: R2PutLike;
     R2_PUBLIC_BASE?: string;
     TURNSTILE_SITE_KEY?: string;
@@ -77,15 +87,21 @@ function sanitizePublicStore(row: Record<string, unknown>) {
 }
 
 async function requireSeller(c: any, next: () => Promise<void>) {
-  const secret = c.env?.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const secret = jwtSecret(c);
   const authHeader = c.req.header('Authorization') || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) {
     return c.json({ error: 'Authentication required. Please sign in.' }, 401);
   }
   const payload = await verifyJwt(token, secret);
-  if (!payload) {
+  if (!payload || !payload.scope) {
     return c.json({ error: 'Session expired or invalid. Please sign in again.' }, 401);
+  }
+  if (payload.scope === 'reference' && !['GET', 'HEAD'].includes(c.req.method)) {
+    return c.json({ error: 'Demo session is read-only. No real payments.' }, 403);
+  }
+  if (payload.scope === 'reference' && c.req.param('storeId') && c.req.param('storeId') !== payload.storeId) {
+    return c.json({ error: 'Access denied.' }, 403);
   }
   c.set('seller', payload);
   await next();
@@ -117,7 +133,7 @@ let _schemaMemoized: Promise<void> | null = null;
 
 export async function ensureSchemaColumns(db: DbAdapter): Promise<void> {
   if (_schemaMemoized) return _schemaMemoized;
-  _schemaMemoized = _ensureSchemaColumnsInner(db);
+  _schemaMemoized = _ensureSchemaColumnsInner(db).catch(err => { _schemaMemoized = null; throw err; });
   return _schemaMemoized;
 }
 
@@ -146,6 +162,8 @@ async function _ensureSchemaColumnsInner(db: DbAdapter): Promise<void> {
   await db.run(`CREATE INDEX IF NOT EXISTS idx_invlog_variant ON inventory_log(store_id, variant_id, created_at DESC)`);
   await db.run(`CREATE TABLE IF NOT EXISTS invite_codes (code TEXT PRIMARY KEY, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, revoked INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`);
   await db.run(`CREATE INDEX IF NOT EXISTS idx_invite_created ON invite_codes(created_at DESC)`);
+  await db.run(`CREATE TABLE IF NOT EXISTS admin_audit_log (id TEXT PRIMARY KEY, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL, outcome TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -154,6 +172,10 @@ async function _ensureSchemaColumnsInner(db: DbAdapter): Promise<void> {
 // ---------------------------------------------------------------------------
 type LimiterRule = { max: number; windowMs: number };
 const LIMITS: Record<string, LimiterRule> = {
+  'order-tracking': { max: 30, windowMs: 10 * 60 * 1000 },
+  'payment-verify': { max: 12, windowMs: 10 * 60 * 1000 },
+  'admin': { max: 60, windowMs: 10 * 60 * 1000 },
+  'locks': { max: 60, windowMs: 10 * 60 * 1000 },
   'auth/register': { max: 5, windowMs: 60 * 60 * 1000 },
   'auth/login': { max: 10, windowMs: 15 * 60 * 1000 },
   'auth/reference-access': { max: 30, windowMs: 15 * 60 * 1000 },
@@ -220,7 +242,7 @@ async function emitStoreEvent(
     );
 
     const url = String(store.notification_webhook_url || '').trim();
-    if (!url || !/^https:\/\//.test(url)) return;
+    if (!url || !isPublicWebhookUrl(url)) return;
 
     const payload = {
       event,
@@ -235,6 +257,7 @@ async function emitStoreEvent(
       headers: { 'Content-Type': 'application/json', 'X-HaatStack-Event': event },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(6000),
+      redirect: 'error',
     })
       .then(async (res) => {
         await db.run(
@@ -382,8 +405,8 @@ async function turnstileOk(secret: string | undefined, token: unknown, ip: strin
       body: new URLSearchParams({ secret, response: t, remoteip: ip }).toString(),
       signal: AbortSignal.timeout(6000),
     });
-    const data = (await res.json()) as { success?: boolean };
-    return Boolean(data.success);
+    const data = (await res.json()) as { success?: boolean; hostname?: string };
+    return res.ok && data.success === true && !!data.hostname && PRODUCTION_ORIGINS.some(origin => new URL(origin).hostname === data.hostname);
   } catch {
     return false;
   }
@@ -395,12 +418,66 @@ async function turnstileOk(secret: string | undefined, token: unknown, ip: strin
 export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
   const apiApp = new Hono<ApiEnv>();
 
+  apiApp.onError((err, c) => {
+    // No stack traces, SQL, gateway credentials or provider responses in HTTP output.
+    if (err instanceof HTTPException) return c.json({ error: err.status < 500 ? err.message : 'Service temporarily unavailable.' }, err.status);
+    console.error('[HaatStack] request failed', { path: c.req.path, type: err.name });
+    return c.json({ error: 'Something went wrong. Please try again.' }, 500);
+  });
+
   // --- security headers (PCI SAQ-A posture: card data kabhi HaatStack servers pe nahi aata) ---
   apiApp.use('*', async (c: any, next: () => Promise<void>) => {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
-    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    c.header('Referrer-Policy', 'no-referrer');
+    c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Robots-Tag', 'noindex, nofollow');
+    c.header('Content-Security-Policy', c.req.path.endsWith('/admin/panel')
+      ? "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+      : "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  });
+
+  apiApp.use('*', async (c, next) => {
+    const u = new URL(c.req.url);
+    if (u.protocol !== 'https:' && !isLocalUrl(c.req.url)) {
+      u.protocol = 'https:';
+      return c.redirect(u.toString(), 308);
+    }
+    const origin = c.req.header('Origin');
+    if (origin && !PRODUCTION_ORIGINS.includes(origin) &&
+        !(isLocalUrl(c.req.url) && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) &&
+        !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
+      return c.json({ error: 'Origin not allowed.' }, 403);
+    }
+    await next();
+  });
+  apiApp.use('*', cors({
+    origin: (origin, c) => PRODUCTION_ORIGINS.includes(origin) ||
+      (isLocalUrl(c.req.url) && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) ? origin : null,
+    allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization'], maxAge: 600,
+  }));
+  apiApp.use('*', bodyLimit({ maxSize: 6 * 1024 * 1024, onError: c => c.json({ error: 'Request too large.' }, 413) }));
+  apiApp.use('*', async (c, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && !c.req.path.endsWith('/image') && !c.req.path.startsWith('/api/webhooks/')) {
+      const raw = await c.req.text();
+      if (raw.length > 1024 * 1024) return c.json({ error: 'Request too large.' }, 413);
+      if (raw) {
+        let b: unknown;
+        try { b = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON request.' }, 400); }
+        if (!b || Array.isArray(b) || typeof b !== 'object') return c.json({ error: 'JSON object required.' }, 400);
+        validateInput(b);
+      }
+    }
+    await next();
+    const seller = c.get('seller');
+    if (seller?.scope === 'reference' && c.res.headers.get('Content-Type')?.includes('application/json')) {
+      const data = await c.res.json();
+      c.res = new Response(JSON.stringify(redactReferenceData(data)), { status: c.res.status, headers: c.res.headers });
+    }
   });
 
   // --- rate limiter middleware (sensitive endpoints) ---
@@ -412,6 +489,10 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     apiApp.use(`*`, async (c: any, next: () => Promise<void>) => {
       const p = new URL(c.req.url).pathname;
       const matches: Record<string, RegExp> = {
+        'order-tracking': /^\/api\/orders\/[^/]+$/,
+        'payment-verify': /^\/api\/(orders\/[^/]+\/razorpay-verify|checkout\/razorpay-order)$/,
+        'admin': /^\/api\/admin(?:\/|$)/,
+        'locks': /^\/api\/locks\/(reserve|release)$/,
         'auth/register': /^\/api\/auth\/register$/,
         'auth/login': /^\/api\/auth\/login$/,
         'auth/reference-access': /^\/api\/auth\/reference-access$/,
@@ -433,12 +514,25 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
   };
   Object.keys(LIMITS).forEach(limitBy);
 
+  apiApp.use('*', async (c, next) => {
+    if (/^\/api\/(auth\/(register|login)|checkout\/place-order|orders\/[^/]+\/submit-utr)$/.test(c.req.path) &&
+        Boolean(c.env?.TURNSTILE_SECRET) !== Boolean(c.env?.TURNSTILE_SITE_KEY)) {
+      return c.json({ error: 'Human verification configuration is incomplete.' }, 503);
+    }
+    await next();
+  });
+
+  apiApp.use('/api/auth/*', async (c, next) => {
+    jwtSecret(c); // Fail before registration/invite mutations, not at token issuance.
+    await next();
+  });
+
   // --- public platform config (Turnstile site key optional) ---
   apiApp.get('/api/config', (c) =>
-    c.json({ turnstileSiteKey: c.env?.TURNSTILE_SITE_KEY || null })
+    c.json({ turnstileSiteKey: c.env?.TURNSTILE_SECRET && c.env?.TURNSTILE_SITE_KEY ? c.env.TURNSTILE_SITE_KEY : null })
   );
 
-  apiApp.use('*', cors());
+
 
   // ---------------------------------------------------------------------------
   // 1. HEALTH & PLATFORM DIRECTORY
@@ -725,7 +819,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         {
           error: raced
             ? 'Someone just grabbed the last units while you were checking out. Please refresh and try again.'
-            : err.message || 'Could not reserve inventory.',
+            : publicError(err, 'Could not reserve inventory.'),
         },
         err.status || 409
       );
@@ -934,7 +1028,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       const quote = await computeOrderPricing(store, items || [], pincode || '', couponCode || '', paymentMethod || 'upi_direct');
       return c.json(quote);
     } catch (err: any) {
-      return c.json({ error: err.message || 'Could not compute quote.' }, 400);
+      return c.json({ error: publicError(err, 'Could not compute quote.') }, 400);
     }
   });
 
@@ -973,8 +1067,8 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       if (!store) return c.json({ error: 'Store not found.' }, 404);
 
       // Seller-level Turnstile (optional — store ne apni keys di ho to)
-      if (store.turnstile_secret_key) {
-        const tsOk = await turnstileOk(store.turnstile_secret_key, turnstileToken, clientIp(c));
+      if (store.turnstile_secret_key || c.env?.TURNSTILE_SECRET) {
+        const tsOk = await turnstileOk(store.turnstile_secret_key || c.env?.TURNSTILE_SECRET, turnstileToken, clientIp(c));
         if (!tsOk) {
           return c.json({ error: 'Please complete the human verification (captcha) and try again.' }, 400);
         }
@@ -989,18 +1083,11 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         return c.json({ error: 'UPI Reference / UTR number must be 12 digits (alphanumeric 10–22 chars).' }, 400);
       }
 
-      // Optional cryptographic verification if store configured Razorpay secret
-      let razorpayVerified = false;
-      if (paymentMethod === 'razorpay') {
-        if (store.razorpay_key_secret && razorpayOrderId && razorpayPaymentId && razorpaySignature) {
-          const expected = await hmacSha256Hex(`${razorpayOrderId}|${razorpayPaymentId}`, store.razorpay_key_secret);
-          if (expected !== razorpaySignature) {
-            return c.json({ error: 'Razorpay payment signature verification failed.' }, 400);
-          }
-          razorpayVerified = true;
-        } else if (razorpayPaymentId) {
-          razorpayVerified = true;
-        }
+      // Payment proof is accepted only AFTER a server-created gateway order is bound
+      // to this HaatStack order (razorpay-verify/webhook below). Never trust client IDs.
+      const razorpayVerified = false;
+      if (!['upi_direct', 'cod', 'razorpay'].includes(paymentMethod)) {
+        return c.json({ error: 'Invalid payment method.' }, 400);
       }
 
       const now = Date.now();
@@ -1106,7 +1193,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
           paymentMethod || 'upi_direct',
           paymentStatus,
           cleanUtr,
-          razorpayPaymentId || '',
+          '', // payment id is recorded only by a verified, order-bound callback
           (buyerNote || '').trim(),
           nowIso,
           nowIso,
@@ -1164,7 +1251,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         {
           error: raced
             ? 'Stock was grabbed by another buyer at the last moment. Please refresh your cart and try again.'
-            : err.message || 'Could not place order.',
+            : publicError(err, 'Could not place order.'),
         },
         err.status || 409
       );
@@ -1217,6 +1304,14 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
   });
 
   apiApp.post('/api/orders/:orderNumber/submit-utr', async (c) => {
+    const captchaBody = await c.req.json();
+    const captchaStore = await db.get<{ turnstile_secret_key?: string }>(
+      'SELECT s.turnstile_secret_key FROM stores s JOIN orders o ON o.store_id = s.id WHERE UPPER(o.order_number) = ?',
+      [c.req.param('orderNumber').trim().toUpperCase()]);
+    if (!(await turnstileOk(captchaStore?.turnstile_secret_key || c.env?.TURNSTILE_SECRET, captchaBody.turnstileToken, clientIp(c)))) {
+      return c.json({ error: 'Please complete the human verification and try again.' }, 400);
+    }
+
     const orderNumber = c.req.param('orderNumber').trim().toUpperCase();
     const { upiUtr } = await c.req.json();
     const cleanUtr = String(upiUtr || '').trim();
@@ -1224,21 +1319,23 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       return c.json({ error: 'Please enter a valid 12-digit UPI UTR / Reference ID.' }, 400);
     }
 
-    const order = (await db.get('SELECT id, payment_status, store_id, order_number, total_inr FROM orders WHERE UPPER(order_number) = ?', [orderNumber])) as
-      | { id: string; payment_status: string; store_id: string; order_number: string; total_inr: number }
+    const order = (await db.get('SELECT id, payment_method, payment_status, store_id, order_number, total_inr FROM orders WHERE UPPER(order_number) = ?', [orderNumber])) as
+      | { id: string; payment_method: string; payment_status: string; store_id: string; order_number: string; total_inr: number }
       | undefined;
     if (!order) return c.json({ error: 'Order not found.' }, 404);
 
-    if (order.payment_status === 'verified') {
-      return c.json({ error: 'Payment is already verified by seller.' }, 400);
+    if (order.payment_method !== 'upi_direct') return c.json({ error: 'UTR submission is only available for direct UPI orders.' }, 400);
+    if (['verified', 'refunded'].includes(order.payment_status)) {
+      return c.json({ error: 'Payment is already verified or refunded.' }, 400);
     }
 
-    await db.run(
+    const utrChanged = await db.run(
       `UPDATE orders SET upi_utr = ?, payment_status = 'utr_submitted', updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND payment_status NOT IN ('verified', 'refunded')`,
       [cleanUtr, new Date().toISOString(), order.id]
     );
 
+    if (!utrChanged.changes) return c.json({ error: 'Payment status changed. Refresh the order.' }, 409);
     const utrStore = (await db.get('SELECT * FROM stores WHERE id = ?', [order.store_id])) as Record<string, any>;
     if (utrStore) {
       await emitStoreEvent(
@@ -1299,7 +1396,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       const rzpData = (await rzpRes.json()) as { id?: string; error?: { description?: string } };
       if (!rzpRes.ok || !rzpData.id) {
         return c.json(
-          { error: `Razorpay order creation failed: ${rzpData.error?.description || 'unknown error'}` },
+          { error: 'Payment provider could not create the order. Please retry or contact the seller.' },
           502
         );
       }
@@ -1317,7 +1414,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         amountPaise: Math.round(Number(order.total_inr) * 100),
       });
     } catch (err: any) {
-      return c.json({ error: err.message || 'Could not create gateway order.' }, 500);
+      return c.json({ error: publicError(err, 'Could not create gateway order.') }, 500);
     }
   });
 
@@ -1339,19 +1436,21 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     const store = (await db.get('SELECT * FROM stores WHERE id = ?', [order.store_id])) as Record<string, any>;
     if (!store?.razorpay_key_secret) return c.json({ error: 'Store Razorpay secret missing.' }, 400);
 
-    const expected = await hmacSha256Hex(
-      `${razorpayOrderId}|${razorpayPaymentId}`,
-      store.razorpay_key_secret
-    );
-    if (expected !== razorpaySignature) {
+    const ref = await db.get<{ razorpay_order_id: string }>('SELECT razorpay_order_id FROM payment_refs WHERE order_number = ?', [order.order_number]);
+    if (order.payment_method !== 'razorpay' || !ref || ref.razorpay_order_id !== razorpayOrderId || !razorpayPaymentId) {
+      return c.json({ error: 'Payment does not match this order.' }, 400);
+    }
+    if (!(await verifyHmacSha256Hex(`${razorpayOrderId}|${razorpayPaymentId}`, store.razorpay_key_secret, razorpaySignature))) {
       return c.json({ error: 'Razorpay payment signature verification failed.' }, 400);
     }
 
-    await db.run(
+    if (order.payment_status === 'refunded') return c.json({ error: 'Refunded payments cannot be reverified.' }, 409);
+    const verifiedChange = await db.run(
       `UPDATE orders SET payment_status = 'verified', razorpay_payment_id = ?, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND payment_status NOT IN ('verified', 'refunded')`,
       [razorpayPaymentId, new Date().toISOString(), order.id]
     );
+    if (!verifiedChange.changes) return c.json({ ok: true, duplicate: true });
 
     await emitStoreEvent(
       db,
@@ -1369,6 +1468,8 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
   // Step C (webhook safety-net —agar buyer ka browser band ho gaya to bhi
   // Razorpay ka server humein directly batata hai. HMAC verified, DB-matched.)
   apiApp.post('/api/webhooks/razorpay', async (c) => {
+    const gotSig = c.req.header('X-Razorpay-Signature') || '';
+    if (!/^[a-f0-9]{64}$/i.test(gotSig)) return c.json({ error: 'Invalid webhook signature.' }, 401);
     const rawBody = await c.req.text();
     let event = '';
     let notesOrderNumber = '';
@@ -1389,7 +1490,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       rzpOrderId = paymentEntity?.order_id || orderEntity?.id || '';
       paymentId = paymentEntity?.id || '';
     } catch {
-      return c.json({ ok: true, ignored: 'unparseable payload' });
+      return c.json({ error: 'Invalid webhook payload.' }, 400);
     }
 
     // Kaunsi store? notes.order_number → humara order → store → uska webhook secret
@@ -1407,26 +1508,36 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     }
 
     if (!webhookSecret) {
-      return c.json({ ok: true, ignored: 'no matching webhook secret configured' });
+      return c.json({ error: 'Webhook could not be authenticated.' }, 401);
     }
 
-    const expectedSig = await hmacSha256Hex(rawBody, webhookSecret);
-    const gotSig = c.req.header('X-Razorpay-Signature') || '';
-    if (expectedSig !== gotSig) {
+    if (!(await verifyHmacSha256Hex(rawBody, webhookSecret, gotSig))) {
       return c.json({ error: 'Webhook signature verification failed.' }, 401);
     }
 
     // Signature valid — sirf money-in events pe order verified karo
-    if (['payment.captured', 'order.paid', 'payment_link.paid'].includes(event) && notesOrderNumber) {
-      const order = (await db.get('SELECT id, payment_status, store_id, order_number, total_inr FROM orders WHERE UPPER(order_number) = ?', [
+    if (['payment.captured', 'order.paid'].includes(event) && notesOrderNumber) {
+      const order = (await db.get('SELECT id, payment_method, payment_status, store_id, order_number, total_inr FROM orders WHERE UPPER(order_number) = ?', [
         notesOrderNumber.toUpperCase(),
-      ])) as { id: string; payment_status: string; store_id: string; order_number: string; total_inr: number } | undefined;
-      if (order && order.payment_status !== 'verified') {
-        await db.run(
+      ])) as { id: string; payment_method: string; payment_status: string; store_id: string; order_number: string; total_inr: number } | undefined;
+      const parsed = JSON.parse(rawBody);
+      const entity = parsed.payload?.payment?.entity || parsed.payload?.order?.entity;
+      const ref = order ? await db.get<{ razorpay_order_id: string }>('SELECT razorpay_order_id FROM payment_refs WHERE order_number = ?', [order.order_number]) : null;
+      const fullOrder = order ? await db.get<{ payment_method: string }>('SELECT payment_method FROM orders WHERE id = ?', [order.id]) : null;
+      const paidAmount = parsed.payload?.payment?.entity ? entity?.amount : entity?.amount_paid;
+      if (!order || fullOrder?.payment_method !== 'razorpay' || !ref || ref.razorpay_order_id !== rzpOrderId ||
+          entity?.currency !== 'INR' || paidAmount !== Math.round(Number(order.total_inr) * 100) ||
+          (event === 'payment.captured' && entity?.status !== 'captured') ||
+          (event === 'order.paid' && entity?.status !== 'paid')) {
+        return c.json({ error: 'Webhook payment does not match this order.' }, 400);
+      }
+      if (!['verified', 'refunded'].includes(order.payment_status)) {
+        const changed = await db.run(
           `UPDATE orders SET payment_status = 'verified', razorpay_payment_id = COALESCE(NULLIF(?, ''), razorpay_payment_id), updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ? AND payment_status NOT IN ('verified', 'refunded')`,
           [paymentId, new Date().toISOString(), order.id]
         );
+        if (!changed.changes) return c.json({ ok: true, duplicate: true });
         const whStore = (await db.get('SELECT * FROM stores WHERE id = ?', [order.store_id])) as Record<string, any>;
         if (whStore) {
           await emitStoreEvent(
@@ -1551,7 +1662,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         assertCleanup(),
       ]);
 
-      const token = await signJwt({ sellerId, email: normalizedEmail }, c.env?.JWT_SECRET || DEFAULT_JWT_SECRET);
+      const token = await signJwt({ sellerId, email: normalizedEmail, scope: 'seller' }, jwtSecret(c));
       const stores = await db.all('SELECT * FROM stores WHERE seller_id = ?', [sellerId]);
 
       return c.json({
@@ -1562,7 +1673,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     } catch (err: any) {
       const conflict = err?.message?.includes('UNIQUE');
       return c.json(
-        { error: conflict ? 'This email or store URL is already taken. Try another one.' : err.message || 'Registration failed.' },
+        { error: conflict ? 'This email or store URL is already taken. Try another one.' : publicError(err, 'Registration failed.') },
         400
       );
     }
@@ -1587,13 +1698,17 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       return c.json({ error: 'Invalid email or password.' }, 401);
     }
 
-    const token = await signJwt({ sellerId: seller.id, email: seller.email }, c.env?.JWT_SECRET || DEFAULT_JWT_SECRET);
-    const stores = await db.all('SELECT * FROM stores WHERE seller_id = ? ORDER BY created_at DESC', [seller.id]);
+    const demoStore = await db.get<{ id: string }>('SELECT id FROM stores WHERE seller_id = ? AND is_reference = 1 LIMIT 1', [seller.id]);
+    const token = await signJwt({ sellerId: seller.id, email: seller.email,
+      scope: demoStore ? 'reference' : 'seller', ...(demoStore ? { storeId: demoStore.id } : {}) }, jwtSecret(c));
+    const stores = demoStore
+      ? await db.all('SELECT * FROM stores WHERE seller_id = ? AND id = ?', [seller.id, demoStore.id])
+      : await db.all('SELECT * FROM stores WHERE seller_id = ? ORDER BY created_at DESC', [seller.id]);
 
     return c.json({
       token,
       seller: { id: seller.id, name: seller.name, email: seller.email, phone: seller.phone },
-      stores,
+      stores: demoStore ? redactReferenceData(stores) : stores,
     });
   });
 
@@ -1606,8 +1721,8 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       return c.json({ error: 'Reference store not available.' }, 404);
     }
     const seller = (await db.get('SELECT * FROM sellers WHERE id = ?', [store.seller_id])) as Record<string, any>;
-    const token = await signJwt({ sellerId: seller.id, email: seller.email }, c.env?.JWT_SECRET || DEFAULT_JWT_SECRET);
-    const stores = await db.all('SELECT * FROM stores WHERE seller_id = ?', [seller.id]);
+    const token = await signJwt({ sellerId: seller.id, email: seller.email, scope: 'reference', storeId: String(store.id) }, jwtSecret(c));
+    const stores = [redactReferenceData(store)];
 
     return c.json({
       token,
@@ -1620,7 +1735,9 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     const jwt = c.get('seller');
     const seller = await db.get('SELECT id, name, email, phone, created_at FROM sellers WHERE id = ?', [jwt.sellerId]);
     if (!seller) return c.json({ error: 'Seller not found.' }, 404);
-    const stores = await db.all('SELECT * FROM stores WHERE seller_id = ? ORDER BY created_at DESC', [jwt.sellerId]);
+    const stores = jwt.scope === 'reference'
+      ? await db.all('SELECT * FROM stores WHERE seller_id = ? AND id = ?', [jwt.sellerId, jwt.storeId])
+      : await db.all('SELECT * FROM stores WHERE seller_id = ? ORDER BY created_at DESC', [jwt.sellerId]);
     return c.json({ seller, stores });
   });
 
@@ -1777,6 +1894,9 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         return c.json({ error: 'Demo store UPI is locked for safety. This is sample data — no real payments.' }, 403);
       }
     }
+    const tsSite = String(b.turnstile_site_key ?? store.turnstile_site_key ?? '').trim();
+    const tsSecret = String(b.turnstile_secret_key ?? store.turnstile_secret_key ?? '').trim();
+    if (Boolean(tsSite) !== Boolean(tsSecret)) return c.json({ error: 'Save both Turnstile keys together, or clear both.' }, 400);
     const rawWa = String(b.whatsapp ?? store.whatsapp).replace(/\D/g, '');
     const formattedWa = rawWa.length === 10 ? `91${rawWa}` : rawWa;
 
@@ -2040,8 +2160,14 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     if (!ext) return c.json({ error: 'Sirf JPG, PNG ya WEBP images allowed hain.' }, 400);
     if (file.size > 5 * 1024 * 1024) return c.json({ error: 'Image 5 MB se chhoti honi chahiye.' }, 400);
 
-    const key = `p/${storeId}/${productId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    await r2.put(key, await file.arrayBuffer(), { httpMetadata: { contentType: file.type } });
+    if (!base.startsWith('https://')) return c.json({ error: 'Storage must use HTTPS.' }, 503);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const valid = ext === 'jpg' ? bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+      : ext === 'png' ? [137,80,78,71,13,10,26,10].every((v, i) => bytes[i] === v)
+      : new TextDecoder().decode(bytes.slice(0,4)) === 'RIFF' && new TextDecoder().decode(bytes.slice(8,12)) === 'WEBP';
+    if (!valid) return c.json({ error: 'Image contents do not match the file type.' }, 400);
+    const key = `p/${storeId}/${productId}/${randomId('img')}.${ext}`;
+    await r2.put(key, bytes.buffer, { httpMetadata: { contentType: file.type } });
 
     const imageUrl = `${base}/${key}`;
     await db.run('UPDATE products SET image_url = ? WHERE id = ? AND store_id = ?', [imageUrl, productId, storeId]);
@@ -2142,8 +2268,11 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     const storeRow2 = (await db.get('SELECT * FROM stores WHERE id = ?', [storeId])) as Record<string, any>;
 
     const b = await c.req.json();
+    if (b.fulfillment_status !== undefined && !['placed', 'confirmed', 'packed', 'shipped', 'delivered', 'cancelled'].includes(b.fulfillment_status)) return c.json({ error: 'Invalid fulfillment status.' }, 400);
+    if (b.payment_status !== undefined && !['pending', 'cod_pending', 'utr_submitted', 'verified', 'failed', 'refunded'].includes(b.payment_status)) return c.json({ error: 'Invalid payment status.' }, 400);
     const nextFulfillment = b.fulfillment_status ?? order.fulfillment_status;
     const nextPayment = b.payment_status ?? order.payment_status;
+    if (order.fulfillment_status === 'cancelled' && nextFulfillment !== 'cancelled') return c.json({ error: 'Cancelled orders cannot be reopened. Create a new order instead.' }, 409);
     const nowIso = new Date().toISOString();
 
     const stmts: BatchStatement[] = [];
@@ -2170,7 +2299,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
             tracking_number = ?,
             tracking_url = ?,
             updated_at = ?
-           WHERE id = ? AND store_id = ?`,
+           WHERE id = ? AND store_id = ? AND fulfillment_status = ? AND payment_status = ?`,
       params: [
         nextPayment,
         nextFulfillment,
@@ -2180,8 +2309,11 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         nowIso,
         orderId,
         storeId,
+        order.fulfillment_status,
+        order.payment_status,
       ],
     });
+    stmts.push(assertChanged());
     stmts.push(assertCleanup());
 
     await db.batch(stmts);
@@ -2282,7 +2414,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       });
       const authData = (await authRes.json()) as { token?: string; message?: string };
       if (!authRes.ok || !authData.token) {
-        return c.json({ error: `Shiprocket auth failed: ${authData.message || 'check credentials'}` }, 502);
+        return c.json({ error: 'Shipping provider authentication failed. Check your settings.' }, 502);
       }
 
       const createRes = await fetch('https://api.shiprocket.in/v1/orders/create/adhoc', {
@@ -2321,7 +2453,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
         message?: string;
       };
       if (!createRes.ok) {
-        return c.json({ error: `Shiprocket create failed: ${crData.message || 'unknown error'}` }, 502);
+        return c.json({ error: 'Shipping provider could not create the shipment.' }, 502);
       }
 
       await db.run(
@@ -2338,14 +2470,14 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       );
       return c.json({ ok: true, shiprocket: crData });
     } catch (err: any) {
-      return c.json({ error: err.message || 'Shiprocket request failed.' }, 502);
+      return c.json({ error: publicError(err, 'Shiprocket request failed.') }, 502);
     }
   });
 
   // ===========================================================================
   // ADMIN CONSOLE — invite codes + verified badge (platform owner only)
   // Auth: ADMIN_TOKEN env secret (Cloudflare dashboard me set hota hai)
-  // Browser panel: GET /api/admin/panel?token=XXX — poora UI, no terminal needed
+  // Browser panel: GET /api/admin/panel[do not put tokens in URLs] XXX — poora UI, no terminal needed
   // ===========================================================================
   const adminGuard = (c: any) => {
     const expected = c.env?.ADMIN_TOKEN;
@@ -2356,11 +2488,35 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
       );
     }
     const given =
-      (c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '').trim() ||
-      String(c.req.query('token') || '').trim();
-    if (!given || given !== expected) return c.json({ error: 'Invalid admin token.' }, 403);
+      (c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+    if (!given || !secureEqual(given, expected)) return c.json({ error: 'Invalid admin token.' }, 403);
     return null;
   };
+
+  apiApp.use('/api/admin/*', async (c, next) => {
+    if (c.req.path === '/api/admin/panel') return next(); // Public login shell only.
+    const denied = adminGuard(c);
+    if (denied) {
+      await db.run('INSERT INTO admin_audit_log (id, actor, method, path, status, outcome, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [randomId('audit'), 'unauthenticated', c.req.method, c.req.path.slice(0, 240), denied.status, 'denied', Date.now()]);
+      return denied;
+    }
+    const auditId = randomId('audit');
+    // Persist intent BEFORE action; if logging fails, action does not run.
+    await db.run('INSERT INTO admin_audit_log (id, actor, method, path, status, outcome, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [auditId, 'shared-admin-token', c.req.method, c.req.path, 0, 'started', Date.now()]);
+    try {
+      await next();
+    } finally {
+      await db.run('UPDATE admin_audit_log SET status = ?, outcome = ? WHERE id = ?',
+        [c.res.status, c.res.status < 400 ? 'completed' : 'failed', auditId]);
+    }
+  });
+  apiApp.get('/api/admin/audit-log', async (c) => {
+    const denied = adminGuard(c); if (denied) return denied;
+    const logs = await db.all('SELECT id, actor, method, path, status, outcome, created_at FROM admin_audit_log ORDER BY created_at DESC LIMIT 200');
+    return c.json({ logs });
+  });
 
   const genInviteCode = (): string => {
     const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // confusables (I,L,O,0,1) hata diye
@@ -2436,9 +2592,7 @@ export function createApiApp(db: DbAdapter): Hono<ApiEnv> {
     return c.json({ ok: true, verified: Boolean(verified) });
   });
 
-  // Browser admin panel — HTML shell public (isme koi data nahi), data endpoints
-  // token-guarded hain. Panel JS token ko localStorage me save karta hai —
-  // ek baar ?token= ke saath kholo, phir bare URL/bookmark se bhi chalega.
+  // Public login shell only; every data endpoint independently authorizes the admin token.
   apiApp.get('/api/admin/panel', async (c) => {
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="robots" content="noindex"/><title>HaatStack Admin Console</title><style>
 *{box-sizing:border-box;margin:0;padding:0}body{font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;background:#0c0f0d;color:#e7e5e4;padding:28px 20px;min-height:100vh}
@@ -2463,11 +2617,13 @@ td{padding:8px 6px;border-bottom:1px solid #1f2620}code{font-family:ui-monospace
 .muted{color:#78716c;font-size:11px;margin-top:10px;line-height:1.6}
 </style></head><body><div class="wrap">
 <div id="authErr" style="display:none;background:#450a0a;border:1px solid #7f1d1d;color:#fca5a5;padding:12px 16px;border-radius:12px;margin-bottom:16px;font-size:13px;line-height:1.6">
-⚠ <b>Admin token problem!</b> Is page ko ek baar aise kholo:<br/>
-<code style="color:#fca5a5">.../api/admin/panel?token=APNA_TOKEN</code><br/>
-Token browser me save ho jayega — uske baad bina token ke bhi chalega. (Token rotate kiya ho to naya URL ek baar chahiye.)
+<b>Administrator sign-in required.</b><br/>
+Enter your token in the password field below. Never put a token in a URL or share it.
 </div>
 <h1>🌿 HaatStack <span>Admin Console</span></h1>
+<div class="card"><label>Administrator token (this tab only)</label><div class="row">
+<input id="adminToken" type="password" autocomplete="off" placeholder="Paste ADMIN_TOKEN here" style="min-width:250px"/>
+<button onclick="unlock()">Sign in</button><button class="ghost" onclick="logout()">Sign out</button></div></div>
 <p class="sub">Invite-only platform control — is page ko apne paas rakho, kisi ko URL mat do.</p>
 
 <div class="card"><h2>① Naya Invite Code Mint Karo</h2>
@@ -2491,10 +2647,26 @@ Token browser me save ho jayega — uske baad bina token ke bhi chalega. (Token 
 <script>
 let T = '';
 try {
-  T = localStorage.getItem('hs_admin_token') || '';
-  const urlTok = new URLSearchParams(location.search).get('token');
-  if (urlTok) { T = urlTok; localStorage.setItem('hs_admin_token', urlTok); history.replaceState(null, '', location.pathname); }
+  T = sessionStorage.getItem('hs_admin_token') || localStorage.getItem('hs_admin_token') || '';
+  localStorage.removeItem('hs_admin_token');
+  if (T) sessionStorage.setItem('hs_admin_token', T);
+  if (location.search) history.replaceState(null, '', location.pathname);
 } catch (e) {}
+function unlock() {
+  T = document.getElementById('adminToken').value.trim();
+  if (!T) return;
+  sessionStorage.setItem('hs_admin_token', T);
+  document.getElementById('adminToken').value = '';
+  document.getElementById('authErr').style.display = 'none';
+  loadInvites(); loadStores();
+}
+function logout() {
+  T = ''; sessionStorage.removeItem('hs_admin_token');
+  document.getElementById('invTbl').textContent = '';
+  document.getElementById('stTbl').textContent = '';
+  document.getElementById('bigCode').style.display = 'none';
+  authFail();
+}
 function authFail() { const b = document.getElementById('authErr'); if (b) b.style.display = 'block'; }
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function msg(t, ok) { const m = document.getElementById('msg'); m.textContent = t; m.className = ok ? 'ok' : 'err'; m.style.display = 'block'; setTimeout(() => (m.style.display = 'none'), 4000); }
@@ -2545,8 +2717,7 @@ async function loadStores() {
 }
 document.getElementById('copyBtn').setAttribute('data-act', 'copy');
 wire();
-loadInvites();
-loadStores();
+if (T) { loadInvites(); loadStores(); } else { authFail(); }
 </script></body></html>`;
     return new Response(html, {
       headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' },

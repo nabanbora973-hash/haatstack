@@ -48,7 +48,7 @@ export function generateOrderNumber(): string {
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
-  const rand = Math.floor(1000 + Math.random() * 9000);
+  const rand = toHex(crypto.getRandomValues(new Uint8Array(12))).toUpperCase();
   return `HS-${yy}${mm}${dd}-${rand}`;
 }
 
@@ -104,6 +104,8 @@ export interface JwtPayload {
   sellerId: string;
   email: string;
   exp: number;
+  scope?: 'seller' | 'reference';
+  storeId?: string;
 }
 
 export async function signJwt(payload: Omit<JwtPayload, 'exp'>, secret: string): Promise<string> {
@@ -130,18 +132,23 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtPaylo
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const [header, body, sig] = parts;
+    if (JSON.parse(base64UrlDecode(header)).alg !== 'HS256') return null;
     const data = `${header}.${body}`;
     const key = await crypto.subtle.importKey(
       'raw',
       encoder.encode(secret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
-      ['sign']
+      ['verify']
     );
-    const expectedSig = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
-    if (base64UrlEncode(new Uint8Array(expectedSig)) !== sig) return null;
+    if (!/^[A-Za-z0-9_-]{43}$/.test(sig)) return null;
+    const sigBytes = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/') + '='), ch => ch.charCodeAt(0));
+    if (!(await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(data)))) return null;
     const decoded = JSON.parse(base64UrlDecode(body)) as JwtPayload;
-    if (decoded.exp < Math.floor(Date.now() / 1000)) return null;
+    if (!Number.isFinite(decoded.exp) || decoded.exp <= Math.floor(Date.now() / 1000) ||
+        typeof decoded.sellerId !== 'string' || !decoded.sellerId || typeof decoded.email !== 'string' ||
+        (decoded.scope !== undefined && !['seller', 'reference'].includes(decoded.scope)) ||
+        (decoded.scope === 'reference' && typeof decoded.storeId !== 'string')) return null;
     return decoded;
   } catch {
     return null;
@@ -158,4 +165,18 @@ export async function hmacSha256Hex(message: string, secret: string): Promise<st
   );
   const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
   return toHex(sig);
+}
+
+/** Constant-work comparison for equal-length ASCII admin tokens. */
+export function secureEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return mismatch === 0;
+}
+
+export async function verifyHmacSha256Hex(message: string, secret: string, signature: unknown): Promise<boolean> {
+  if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/i.test(signature) || !secret) return false;
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  return crypto.subtle.verify('HMAC', key, fromHex(signature) as BufferSource, encoder.encode(message));
 }

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "HaatStack — Direct-to-Buyer Store-as-a-Service Platform (Cloudflare Workers + D1 & Node SQLite ready)",
+  "description": "HaatStack \u2014 Direct-to-Buyer Store-as-a-Service Platform (Cloudflare Workers + D1 & Node SQLite ready)",
   "scripts": {
     "dev": "concurrently -k -n api,web \"HOST=127.0.0.1 tsx watch server/node-server.ts\" \"vite --host 0.0.0.0 --port 5173\"",
     "dev:api": "tsx watch server/node-server.ts",
@@ -11,17 +11,18 @@
     "build": "vite build",
     "start": "NODE_ENV=production tsx server/node-server.ts",
     "dev:worker": "wrangler dev --port 8788",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && wrangler deploy",
+    "test:security": "tsx --test tests/security.test.ts tests/pages-security.test.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.7",
+    "@hono/node-server": "^2.1.11",
     "hono": "^4.6.14",
     "lucide-react": "^0.468.0",
     "motion": "^14.14.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0"
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
@@ -41,5 +42,8 @@
   },
   "optionalDependencies": {
     "better-sqlite3": "^12.11.1"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   }
 }

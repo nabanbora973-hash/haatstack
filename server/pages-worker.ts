@@ -47,7 +47,7 @@ function injectSeo(html: string, tags: {
   ];
   if (tags.noindex) parts.push(`<meta name="robots" content="noindex, nofollow" />`);
   for (const obj of tags.jsonLd || []) {
-    parts.push(`<script type="application/ld+json">${JSON.stringify(obj)}</script>`);
+    parts.push(`<script type="application/ld+json">${JSON.stringify(obj).replace(/</g, '\\u003c')}</script>`);
   }
   return injectMeta(html, `\n    ${parts.join('\n    ')}\n  </head>`);
 }
@@ -55,6 +55,8 @@ function injectSeo(html: string, tags: {
 /** SSL/TLS + PCI security headers — har HTML response pe. */
 function securityHeaders(h: Headers, isHtml: boolean): Headers {
   h.set('X-Content-Type-Options', 'nosniff');
+  h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  h.set('Content-Security-Policy', "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; upgrade-insecure-requests");
   h.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   h.set('Permissions-Policy', 'camera=(), microphone=(), payment=(self)');
   if (isHtml) {
@@ -76,6 +78,10 @@ interface PageEnv {
 export default {
   async fetch(request: Request, env: PageEnv): Promise<Response> {
     const url = new URL(request.url);
+    if (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 308);
+    }
 
     // ---------- SEO CRAWLER ROUTES ----------
     // robots.txt: Google/Bing ko batao kya crawl karna hai, private pages mat jao
@@ -221,7 +227,7 @@ export default {
           }
         }
       } catch (err) {
-        console.error('[HaatStack Pages] store OG fetch failed:', err);
+        console.error('[HaatStack Pages] store preview fetch failed.');
       }
     } else if (url.pathname.startsWith('/order/') || url.pathname.startsWith('/dashboard') || url.pathname.startsWith('/auth')) {
       const orderNumber = url.pathname.startsWith('/order/')

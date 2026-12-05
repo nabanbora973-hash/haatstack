@@ -27,6 +27,9 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatInr } from '../lib/format';
 import { StorePublic } from '../lib/types';
+import { ProductSphere } from '../components/ProductSphere';
+import { StorefrontShowcase } from '../components/StorefrontShowcase';
+import '../components/homepage-showcase.css';
 
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
@@ -311,111 +314,9 @@ export const HomePage: React.FC = () => {
                 </motion.div>
               </div>
 
-              {/* RIGHT — 3D floating product mock */}
-              <motion.div variants={fadeUp} className="hs-scene lg:col-span-5">
-                <div className="relative mx-auto max-w-md py-8">
-                  {/* main storefront mock */}
-                  <motion.div
-                    style={{
-                      rotateX: mockRotateX,
-                      rotateY: mockRotateY,
-                      transformPerspective: 1100,
-                      transformStyle: 'preserve-3d',
-                    }}
-                    className="relative"
-                  >
-                    <div className="hs-float">
-                      <div className="hs-mock overflow-hidden">
-                        <div className="flex items-center justify-between border-b border-stone-200/70 px-4 py-3">
-                          <div className="flex items-center gap-2.5">
-                            <span
-                              className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold text-white"
-                              style={{ backgroundColor: '#1D5B43' }}
-                            >
-                              BL
-                            </span>
-                            <div>
-                              <p className="text-[11px] font-bold leading-tight text-ink">Brahmaputra Leaf Co.</p>
-                              <p className="font-mono text-[9px] leading-tight text-stone-500">/s/brahmaputra-leaf</p>
-                            </div>
-                          </div>
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-forest-50 px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-forest-700">
-                            <span className="hs-pulse-dot h-1.5 w-1.5 rounded-full bg-forest-600" />
-                            Live
-                          </span>
-                        </div>
-                        <img
-                          src="/images/orthodox-tea.jpg"
-                          alt="Assam orthodox tea"
-                          className="h-44 w-full object-cover"
-                        />
-                        <div className="flex items-center justify-between px-4 py-3.5">
-                          <div>
-                            <p className="text-xs font-bold text-ink">Assam Orthodox · Second Flush</p>
-                            <p className="mt-0.5 font-mono text-[11px] text-stone-500">
-                              250g · ₹420 <span className="text-stone-400">· 12 in stock</span>
-                            </p>
-                          </div>
-                          <span className="rounded-lg bg-ink px-3 py-2 text-[10px] font-bold text-white">
-                            Pay via UPI
-                          </span>
-                        </div>
-                        <div className="border-t border-stone-200/70 bg-white/60 px-4 py-2 text-center font-mono text-[9px] text-stone-500">
-                          Powered by HaatStack · 0% commission · Invoice auto-generated (sample storefront)
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-
-                  {/* floating chip A — UPI settled toast */}
-                  <motion.div
-                    style={{ x: chipAX, y: chipAY, transformPerspective: 800 }}
-                    className="absolute -right-3 -top-2 z-10 sm:-right-8"
-                  >
-                    <div className="hs-float" style={{ animationDelay: '-2.5s' }}>
-                      <div className="hs-glass flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 shadow-2xl">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#3ddc97]/15">
-                          <ShieldCheck className="h-4 w-4 text-[#3ddc97]" />
-                        </span>
-                        <div>
-                          <p className="text-[11px] font-bold text-white">UPI paid · sample</p>
-                          <p className="font-mono text-[10px] text-[#3ddc97]">₹1,250 → seller bank</p>
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-
-                  {/* floating chip B — 0% fee */}
-                  <motion.div
-                    style={{ x: chipBX, y: chipBY, transformPerspective: 800 }}
-                    className="absolute -left-3 top-[44%] z-10 sm:-left-9"
-                  >
-                    <div className="hs-float" style={{ animationDelay: '-5s' }}>
-                      <div className="hs-glow-border rounded-2xl px-4 py-3 shadow-2xl">
-                        <p className="font-mono text-xl font-bold text-white">
-                          <AnimatedNumber value={0} format={() => '0%'} />
-                        </p>
-                        <p className="text-[10px] font-medium text-white/55">platform fee — currently ₹0</p>
-                      </div>
-                    </div>
-                  </motion.div>
-
-                  {/* floating chip C — verified order */}
-                  <motion.div
-                    style={{ x: chipCX, y: chipCY, transformPerspective: 800 }}
-                    className="absolute -bottom-5 right-2 z-10 sm:-right-4"
-                  >
-                    <div className="hs-float" style={{ animationDelay: '-8s' }}>
-                      <div className="hs-glass flex items-center gap-2.5 rounded-2xl px-3.5 py-2.5 shadow-2xl">
-                        <Zap className="h-4 w-4 text-[#fbbf24]" />
-                        <div>
-                          <p className="font-mono text-[11px] font-bold text-white">HS-XXXXXX-XXXX</p>
-                          <p className="text-[10px] text-white/55">payment verified by seller · sample</p>
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-                </div>
+              {/* RIGHT — decorative sphere, sample imagery only */}
+              <motion.div variants={fadeUp} className="min-w-0 lg:col-span-5">
+                <ProductSphere />
               </motion.div>
             </motion.div>
           </div>
@@ -434,6 +335,8 @@ export const HomePage: React.FC = () => {
             ))}
           </div>
         </div>
+
+        <StorefrontShowcase />
 
         {/* ================= FEATURES (dark) ================= */}
         <section className="bg-[#080a09] py-20 sm:py-24">

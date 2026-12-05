@@ -132,6 +132,13 @@ export const StorefrontPage: React.FC = () => {
   const [buyerNote, setBuyerNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'upi_direct' | 'cod' | 'razorpay'>('upi_direct');
   const [tsToken, setTsToken] = useState('');
+  const [tsAttempt, setTsAttempt] = useState(0);
+  const [platformTsKey, setPlatformTsKey] = useState('');
+  useEffect(() => {
+    apiFetch<{ turnstileSiteKey: string | null }>('/api/config')
+      .then(config => setPlatformTsKey(config.turnstileSiteKey || '')).catch(() => {});
+  }, []);
+
   const [upiUtr, setUpiUtr] = useState('');
 
   // Stock reservation state
@@ -225,6 +232,7 @@ export const StorefrontPage: React.FC = () => {
       setQuote(null);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(() => {
       apiFetch('/api/checkout/quote', {
         method: 'POST',
@@ -236,10 +244,10 @@ export const StorefrontPage: React.FC = () => {
           paymentMethod,
         }),
       })
-        .then(setQuote)
+        .then(value => { if (!cancelled) setQuote(value); })
         .catch(() => {});
     }, 180);
-    return () => clearTimeout(timer);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [store, cart, customerPincode, couponInput, paymentMethod]);
 
   const categories = useMemo(() => {
@@ -330,6 +338,12 @@ export const StorefrontPage: React.FC = () => {
     setCheckoutBusy(true);
     setCheckoutError('');
     try {
+      // The QR must show the server total including shipping, never a subtotal fallback.
+      const freshQuote = await apiFetch('/api/checkout/quote', {
+        method: 'POST', body: JSON.stringify({ storeId: store.id,
+          items: cart.map(c => ({ variantId: c.variantId, quantity: c.quantity })),
+          pincode: cleanPin, couponCode: couponInput, paymentMethod }),
+      });
       const lockRes = await apiFetch<{ lockExpiresAt: number }>('/api/locks/reserve', {
         method: 'POST',
         body: JSON.stringify({
@@ -338,6 +352,7 @@ export const StorefrontPage: React.FC = () => {
           items: cart.map((c) => ({ variantId: c.variantId, quantity: c.quantity })),
         }),
       });
+      setQuote(freshQuote);
       setLockExpiresAt(lockRes.lockExpiresAt);
       setCheckoutStep('payment');
       fetchStorefront();
@@ -425,6 +440,8 @@ export const StorefrontPage: React.FC = () => {
     } catch (err: any) {
       setCheckoutError(err.message || 'Failed to place order.');
     } finally {
+      setTsToken('');
+      setTsAttempt(n => n + 1);
       setCheckoutBusy(false);
     }
   };
@@ -1223,10 +1240,10 @@ export const StorefrontPage: React.FC = () => {
                   </button>
                 ) : (
                   <>
-                    {store.turnstile_site_key ? (
+                    {(store.turnstile_site_key || platformTsKey) ? (
                       <div className="mt-3 rounded-xl border border-stone-200 bg-paper p-2.5">
                         <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-stone-500">Security check</p>
-                        <TurnstileWidget siteKey={store.turnstile_site_key} onToken={setTsToken} />
+                        <TurnstileWidget key={tsAttempt} siteKey={store.turnstile_site_key || platformTsKey} onToken={setTsToken} />
                       </div>
                     ) : null}
                     <button
